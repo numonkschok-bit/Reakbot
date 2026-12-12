@@ -81,21 +81,12 @@ async def get_token(m: types.Message, state: FSMContext):
 @dp.callback_query(StateFilter(AddBot.wait_emoji))
 async def get_emoji(c: types.CallbackQuery, state: FSMContext):
     emoji = c.data.replace("emoji_", "")
-    await state.update_data(emoji=emoji)
-    await c.message.answer(f"Tanlandi: {emoji}\n\nEndi qaysi kanalda ishlasin? Kanal username ni yuboring:\nMasalan: @mening_kanalim")
-    await state.set_state(AddBot.wait_channel)
-    await c.answer()
-
-@dp.message(StateFilter(AddBot.wait_channel))
-async def get_channel(m: types.Message, state: FSMContext):
-    if m.from_user.id != ADMIN_ID: return
     data = await state.get_data()
-    channel = m.text.strip()
-    cur.execute("INSERT INTO bots(token, emoji, channel) VALUES(?,?,?)", (data['token'], data['emoji'], channel))
+    cur.execute("INSERT INTO bots(token, emoji, channel) VALUES(?,?,?)", (data['token'], emoji, "ALL"))
     db.commit()
-    await m.answer(f"✅ Tayyor!\n\n🤖 Bot: @{data['bot_name']}\n{data['emoji']} Reaksiya\n📢 Kanal: {channel}\n\nBot ishga tushdi!", reply_markup=admin_kb())
+    await c.message.answer(f"✅ Tayyor!\n\n🤖 Bot: @{data['bot_name']}\n{emoji} Reaksiya\n📢 Kanal: HAMMA KANALDA!\n\nBotni xohlagan kanalingga Admin qil!", reply_markup=admin_kb())
     await state.clear()
-    asyncio.create_task(run_reaction_bot(data['token'], data['emoji'], channel))
+    asyncio.create_task(run_reaction_bot(data['token'], emoji))
 
 @dp.callback_query(lambda c: c.data == "my_bots")
 async def my_bots(c: types.CallbackQuery):
@@ -144,7 +135,7 @@ async def maj_list(c: types.CallbackQuery):
     await c.message.answer(txt)
     await c.answer()
 
-async def run_reaction_bot(token, emoji, channel):
+async def run_reaction_bot(token, emoji):
     try:
         b = Bot(token=token)
         d = Dispatcher()
@@ -180,7 +171,7 @@ async def main():
     await keep_alive()
     cur.execute("SELECT token, emoji, channel FROM bots")
     for token, emoji, ch in cur.fetchall():
-        asyncio.create_task(run_reaction_bot(token, emoji, ch))
+        asyncio.create_task(run_reaction_bot(token, emoji))
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
