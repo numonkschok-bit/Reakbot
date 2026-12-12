@@ -4,6 +4,7 @@ from aiogram.filters import CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiohttp import web
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
@@ -17,7 +18,6 @@ db.commit()
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# --- SKRENDAGI REAKSIYALAR ---
 ALL_EMOJIS = [
 "⭐","😘","👏","😇","😁","🤔","😍","🥰","😳","🙏","👌",
 "🕊️","😴","🤡","😍","🐳","❤️‍🔥","💯","😈","⚡","🏆",
@@ -59,7 +59,7 @@ async def add_bot_start(c: types.CallbackQuery, state: FSMContext):
     if c.from_user.id != ADMIN_ID:
         await c.answer("⛔ Faqat admin!", show_alert=True)
         return
-    await c.message.answer("🔑 Yangi botning TOKEN ni yuboring:\n(BotFather dan olgan)")
+    await c.message.answer("🔑 Yangi botning TOKEN ni yuboring:")
     await state.set_state(AddBot.wait_token)
     await c.answer()
 
@@ -163,7 +163,21 @@ async def run_reaction_bot(token, emoji, channel):
     except Exception as e:
         print(f"Bot ishga tushmadi: {e}")
 
+# --- WEB SERVICE UCHUN PORT ---
+async def keep_alive():
+    app = web.Application()
+    async def hello(request):
+        return web.Response(text="Bot ishlayapti!")
+    app.router.add_get("/", hello)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", 10000))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    print(f"Port {port} ochildi - Web Service tayyor!")
+
 async def main():
+    await keep_alive()
     cur.execute("SELECT token, emoji, channel FROM bots")
     for token, emoji, ch in cur.fetchall():
         asyncio.create_task(run_reaction_bot(token, emoji, ch))
