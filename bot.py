@@ -1,6 +1,6 @@
-import os, asyncio, sqlite3, random, time
+import os, asyncio, sqlite3, random
 import aiohttp
-from aiogram import Bot, Dispatcher, types, F
+from aiogram import Bot, Dispatcher, types
 from aiogram.filters import CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -13,18 +13,14 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
 db = sqlite3.connect("bots.db")
 cur = db.cursor()
-cur.execute("CREATE TABLE IF NOT EXISTS bots(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT, emoji TEXT, channel TEXT, username TEXT, paused INTEGER DEFAULT 0)")
+cur.execute("CREATE TABLE IF NOT EXISTS bots(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT, emoji TEXT, channel TEXT, username TEXT)")
 cur.execute("CREATE TABLE IF NOT EXISTS majburiy(channel TEXT)")
 cur.execute("CREATE TABLE IF NOT EXISTS blocked(channel TEXT)")
 cur.execute("CREATE TABLE IF NOT EXISTS bot_users(user_id INTEGER, token TEXT, PRIMARY KEY(user_id, token))")
 cur.execute("CREATE TABLE IF NOT EXISTS stats(key TEXT PRIMARY KEY, value INTEGER DEFAULT 0)")
-cur.execute("CREATE TABLE IF NOT EXISTS users(user_id INTEGER PRIMARY KEY, trial_until INTEGER DEFAULT 0, balance INTEGER DEFAULT 0)")
-cur.execute("CREATE TABLE IF NOT EXISTS user_channels(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, chat TEXT, emoji TEXT DEFAULT 'RANDOM')")
-cur.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
 db.commit()
-for col, typ in [("username","TEXT"),("paused","INTEGER DEFAULT 0")]:
-    try: cur.execute(f"ALTER TABLE bots ADD COLUMN {col} {typ}"); db.commit()
-    except: pass
+try: cur.execute("ALTER TABLE bots ADD COLUMN username TEXT"); db.commit()
+except: pass
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -38,13 +34,6 @@ def emoji_name(e):
 def current_emoji(token):
     cur.execute("SELECT emoji FROM bots WHERE token=?", (token,)); r = cur.fetchone()
     return r[0] if r else "❤️"
-def get_setting(k):
-    cur.execute("SELECT value FROM settings WHERE key=?", (k,)); r = cur.fetchone()
-    return r[0] if r else None
-def set_setting(k, v):
-    cur.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (k, v)); db.commit()
-def ensure_user(uid):
-    cur.execute("INSERT OR IGNORE INTO users(user_id) VALUES (?)", (uid,)); db.commit()
 
 class AddBot(StatesGroup):
     wait_token = State(); wait_emoji = State()
@@ -54,26 +43,6 @@ class AddMajburiy(StatesGroup):
     wait_channel = State()
 class AddBlocked(StatesGroup):
     wait_channel = State()
-class UserFlow(StatesGroup):
-    wait_channel = State(); wait_sub_channel = State()
-class AdminFlow(StatesGroup):
-    broadcast = State(); wait_video = State()
-
-def main_kb(uid):
-    rows = [
-        [InlineKeyboardButton(text="⚡ Reaksiyalarni ko'paytirish", callback_data="u_multiply", style="primary")],
-        [InlineKeyboardButton(text="👥 Obunachilarni ko'paytirish", callback_data="u_subs", style="primary")],
-        [InlineKeyboardButton(text="📢 Kanal uchun", callback_data="u_channel", style="success"),
-         InlineKeyboardButton(text="👥 Guruh uchun", callback_data="u_group", style="success")],
-        [InlineKeyboardButton(text="🤖 Reaksiya AI", callback_data="u_ai"),
-         InlineKeyboardButton(text="✏️ Reaksiyalarni o'zgartirish", callback_data="u_change")],
-        [InlineKeyboardButton(text="🐥 Bepul sinab ko'rish", callback_data="u_trial", style="success"),
-         InlineKeyboardButton(text="👤 Profilim", callback_data="u_profile")],
-        [InlineKeyboardButton(text="🎬 Video qo'llanma", callback_data="u_video")],
-    ]
-    if uid == ADMIN_ID:
-        rows.append([InlineKeyboardButton(text="🛠 Admin panel", callback_data="admin_panel", style="danger")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def admin_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -81,10 +50,7 @@ def admin_kb():
         [InlineKeyboardButton(text="🤖 Botlarim", callback_data="my_bots", style="primary")],
         [InlineKeyboardButton(text="📢 Majburiy Obuna Paneli", callback_data="majburiy_panel")],
         [InlineKeyboardButton(text="🚫 Kanal Bloklash", callback_data="block_panel", style="danger")],
-        [InlineKeyboardButton(text="📣 Hammaga xabar", callback_data="broadcast")],
-        [InlineKeyboardButton(text="🎬 Video qo'llanma qo'yish", callback_data="set_video")],
         [InlineKeyboardButton(text="📊 Statistika", callback_data="statistika", style="success")],
-        [InlineKeyboardButton(text="⬅️ Asosiy menyu", callback_data="back")],
     ])
 
 def emoji_kb():
@@ -94,167 +60,20 @@ def emoji_kb():
         rows.append([InlineKeyboardButton(text=e, callback_data=f"emoji_{e}") for e in ALL_EMOJIS[i:i+5]])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
-async def check_majburiy(user_id):
-    cur.execute("SELECT channel FROM majburiy")
-    not_sub = []
-    for (ch,) in cur.fetchall():
-        try:
-            member = await bot.get_chat_member(chat_id=ch, user_id=user_id)
-            if member.status in ("left", "kicked"): not_sub.append(ch)
-        except: not_sub.append(ch)
-    return not_sub
-
-def majburiy_kb(channels):
-    rows = [[InlineKeyboardButton(text=f"📢 {ch}", url=f"https://t.me/{ch.replace('@','')}", style="primary")] for ch in channels]
-    rows.append([InlineKeyboardButton(text="✅ Tekshirish", callback_data="check_sub_main", style="success")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-async def show_main(message, uid, name=""):
-    ensure_user(uid)
-    not_sub = await check_majburiy(uid)
-    if not_sub:
-        await message.answer("❌ Avval kanallarga obuna bo'l:", reply_markup=majburiy_kb(not_sub))
-    else:
-        await message.answer(f"👋 Salom {name}!\n\nReaksiya botga xush kelibsan 🔥\nKerakli bo'limni tanla:", reply_markup=main_kb(uid))
-
 @dp.message(CommandStart())
 async def start(m: types.Message):
-    await show_main(m, m.from_user.id, m.from_user.full_name)
-
-@dp.callback_query(lambda c: c.data == "check_sub_main")
-async def check_sub_main(c: types.CallbackQuery):
-    not_sub = await check_majburiy(c.from_user.id)
-    if not_sub:
-        await c.answer("❌ Hali obuna bo'lmading!", show_alert=True)
-    else:
-        await c.message.answer("✅ Tayyor!", reply_markup=main_kb(c.from_user.id))
-    await c.answer()
+    if m.from_user.id != ADMIN_ID:
+        await m.answer("⛔ Bu bot shaxsiy! Faqat egasi ishlata oladi!")
+        return
+    await m.answer("👋 Salom Admin!\nGlavniy Bot - Faqat Baza!", reply_markup=admin_kb())
 
 @dp.callback_query(lambda c: c.data == "back")
 async def back(c: types.CallbackQuery):
-    await c.message.answer("🏠 Asosiy menyu:", reply_markup=main_kb(c.from_user.id)); await c.answer()
+    await c.message.answer("👋 Admin Panel:", reply_markup=admin_kb()); await c.answer()
 
 @dp.callback_query(lambda c: c.data == "none")
 async def none_btn(c: types.CallbackQuery):
     await c.answer()
-
-# ---------- USER BO'LIMLARI ----------
-def child_links(count):
-    cur.execute("SELECT username, emoji FROM bots WHERE paused=0 AND username IS NOT NULL LIMIT ?", (count,))
-    rows = cur.fetchall()
-    return [[InlineKeyboardButton(text=f"{emoji_name(e)} @{u} ni qo'shish",
-            url=f"https://t.me/{u}?startchannel=true&admin=post_messages+edit_messages+delete_messages")] for u, e in rows]
-
-@dp.callback_query(lambda c: c.data == "u_multiply")
-async def u_multiply(c: types.CallbackQuery):
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="5 ta reaksiya", callback_data="mult_5", style="primary"),
-         InlineKeyboardButton(text="10 ta reaksiya", callback_data="mult_10", style="success"),
-         InlineKeyboardButton(text="20 ta reaksiya", callback_data="mult_20", style="danger")],
-        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")]])
-    await c.message.answer("⚡ Nechta reaksiya tushsin?\nHar bir bot 1 ta reaksiya bosadi, hammasini kanalingga admin qilasan:", reply_markup=kb)
-    await c.answer()
-
-@dp.callback_query(lambda c: c.data.startswith("mult_"))
-async def mult(c: types.CallbackQuery):
-    count = int(c.data.split("_")[1])
-    links = child_links(count)
-    if not links:
-        await c.answer("❌ Hozircha botlar yo'q!", show_alert=True); return
-    links.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")])
-    await c.message.answer(f"👇 {len(links)-1} ta botni birma-bir kanalingga admin qil:", reply_markup=InlineKeyboardMarkup(inline_keyboard=links))
-    await c.answer()
-
-@dp.callback_query(lambda c: c.data in ("u_channel", "u_group"))
-async def u_channel(c: types.CallbackQuery, state: FSMContext):
-    await state.update_data(kind="kanal" if c.data == "u_channel" else "guruh")
-    await state.set_state(UserFlow.wait_channel)
-    await c.message.answer("📢 Kanal/guruh username ni yubor:\nMasalan: @kanalim")
-    await c.answer()
-
-@dp.message(StateFilter(UserFlow.wait_channel))
-async def u_save_channel(m: types.Message, state: FSMContext):
-    data = await state.get_data(); await state.clear()
-    chat = m.text.strip()
-    if not chat.startswith("@"): chat = "@" + chat
-    cur.execute("INSERT INTO user_channels(user_id, chat) VALUES (?,?)", (m.from_user.id, chat.lower())); db.commit()
-    links = child_links(5)
-    links.append([InlineKeyboardButton(text="⬅️ Asosiy menyu", callback_data="back")])
-    await m.answer(f"✅ {chat} ulandi!\n\nEndi botlarni {data.get('kind','kanal')}ingga admin qil, post chiqsa reaksiya tushadi 👇",
-                   reply_markup=InlineKeyboardMarkup(inline_keyboard=links))
-
-@dp.callback_query(lambda c: c.data == "u_subs")
-async def u_subs(c: types.CallbackQuery, state: FSMContext):
-    await state.set_state(UserFlow.wait_sub_channel)
-    await c.message.answer("👥 Obunachi ko'paytirmoqchi bo'lgan kanalingni yubor:\nMasalan: @kanalim\n\nSo'roving adminga boradi, kanal majburiy obunaga qo'yilishi mumkin.")
-    await c.answer()
-
-@dp.message(StateFilter(UserFlow.wait_sub_channel))
-async def u_subs_save(m: types.Message, state: FSMContext):
-    await state.clear()
-    try:
-        await bot.send_message(ADMIN_ID, f"👥 Obunachi so'rovi\nUser: {m.from_user.full_name} ({m.from_user.id})\nKanal: {m.text.strip()}")
-    except: pass
-    await m.answer("✅ So'rov yuborildi, admin tez orada bog'lanadi!", reply_markup=main_kb(m.from_user.id))
-
-@dp.callback_query(lambda c: c.data in ("u_ai", "u_change"))
-async def u_change(c: types.CallbackQuery):
-    cur.execute("SELECT id, chat, emoji FROM user_channels WHERE user_id=?", (c.from_user.id,))
-    rows = cur.fetchall()
-    if not rows:
-        await c.answer("❌ Avval 📢 Kanal uchun bo'limidan kanal ula!", show_alert=True); return
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"{chat} — {emoji_name(e)}", callback_data=f"uch_{cid}")] for cid, chat, e in rows
-    ] + [[InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")]])
-    await c.message.answer("✏️ Qaysi kanalning reaksiyasini o'zgartiramiz?", reply_markup=kb)
-    await c.answer()
-
-@dp.callback_query(lambda c: c.data.startswith("uch_"))
-async def u_change_channel(c: types.CallbackQuery, state: FSMContext):
-    await state.update_data(channel_id=int(c.data.split("_")[1]))
-    await state.set_state(EditEmoji.wait_emoji)
-    await c.message.answer("Yangi reaksiyani tanla:", reply_markup=emoji_kb())
-    await c.answer()
-
-@dp.callback_query(lambda c: c.data == "u_trial")
-async def u_trial(c: types.CallbackQuery):
-    ensure_user(c.from_user.id)
-    cur.execute("SELECT trial_until FROM users WHERE user_id=?", (c.from_user.id,))
-    until = cur.fetchone()[0] or 0
-    if until > time.time():
-        await c.answer("🐥 Sinov allaqachon ishlayapti!", show_alert=True); return
-    if until != 0:
-        await c.answer("❌ Bepul sinov tugagan, adminga yoz!", show_alert=True); return
-    cur.execute("UPDATE users SET trial_until=? WHERE user_id=?", (int(time.time()) + 3*86400, c.from_user.id)); db.commit()
-    await c.message.answer("🐥 Bepul sinov yoqildi: 3 kun!\n📢 Kanal uchun bo'limidan kanalingni ula.", reply_markup=main_kb(c.from_user.id))
-    await c.answer()
-
-@dp.callback_query(lambda c: c.data == "u_profile")
-async def u_profile(c: types.CallbackQuery):
-    ensure_user(c.from_user.id)
-    cur.execute("SELECT trial_until, balance FROM users WHERE user_id=?", (c.from_user.id,))
-    until, balance = cur.fetchone()
-    cur.execute("SELECT COUNT(*) FROM user_channels WHERE user_id=?", (c.from_user.id,))
-    chans = cur.fetchone()[0]
-    holat = "🐥 Sinov ishlayapti" if (until or 0) > time.time() else "❌ Sinov yo'q"
-    await c.message.answer(f"👤 Profilim\n\n🆔 ID: {c.from_user.id}\n{holat}\n💰 Balans: {balance}\n📢 Ulangan kanallar: {chans} ta",
-                           reply_markup=main_kb(c.from_user.id))
-    await c.answer()
-
-@dp.callback_query(lambda c: c.data == "u_video")
-async def u_video(c: types.CallbackQuery):
-    video = get_setting("guide_video")
-    if video:
-        await c.message.answer_video(video, caption="🎬 Video qo'llanma")
-    else:
-        await c.message.answer("🎬 Video hali qo'yilmagan.\n\n1. 📢 Kanal uchun ni bos\n2. Kanal username yubor\n3. Botlarni admin qil\n4. Post chiqar, reaksiya tushadi ✅")
-    await c.answer()
-
-# ---------- ADMIN ----------
-@dp.callback_query(lambda c: c.data == "admin_panel")
-async def admin_panel(c: types.CallbackQuery):
-    if c.from_user.id != ADMIN_ID: return
-    await c.message.answer("🛠 Admin Panel:", reply_markup=admin_kb()); await c.answer()
 
 @dp.callback_query(lambda c: c.data == "add_bot")
 async def add_bot_start(c: types.CallbackQuery, state: FSMContext):
@@ -283,36 +102,22 @@ async def get_emoji(c: types.CallbackQuery, state: FSMContext):
     data = await state.get_data(); await state.clear()
     cur.execute("INSERT INTO bots(token, emoji, channel, username) VALUES(?,?,?,?)",
                 (data['token'], emoji, "ALL", data['bot_name'])); db.commit()
-    await c.message.answer(f"✅ Tayyor!\n\n🤖 Bot: @{data['bot_name']}\n{emoji_name(emoji)} Reaksiya", reply_markup=admin_kb())
+    await c.message.answer(f"✅ Tayyor!\n\n🤖 Bot: @{data['bot_name']}\n{emoji_name(emoji)} Reaksiya\n📢 Kanal: HAMMA KANALDA!", reply_markup=admin_kb())
     BOT_TASKS[data['token']] = asyncio.create_task(run_reaction_bot(data['token']))
-    await c.answer()
-
-@dp.callback_query(StateFilter(EditEmoji.wait_emoji))
-async def edit_emoji_save(c: types.CallbackQuery, state: FSMContext):
-    emoji = c.data.replace("emoji_", "")
-    data = await state.get_data(); await state.clear()
-    if "channel_id" in data:
-        cur.execute("UPDATE user_channels SET emoji=? WHERE id=? AND user_id=?", (emoji, data['channel_id'], c.from_user.id)); db.commit()
-        await c.message.answer(f"✅ Reaksiya: {emoji_name(emoji)}\nDarhol ishlaydi!", reply_markup=main_kb(c.from_user.id))
-    elif c.from_user.id == ADMIN_ID and "bot_id" in data:
-        cur.execute("UPDATE bots SET emoji=? WHERE id=?", (emoji, data['bot_id'])); db.commit()
-        await c.message.answer(f"✅ Bot #{data['bot_id']} reaksiyasi: {emoji_name(emoji)}", reply_markup=admin_kb())
     await c.answer()
 
 @dp.callback_query(lambda c: c.data == "my_bots")
 async def my_bots(c: types.CallbackQuery):
     if c.from_user.id != ADMIN_ID: return
-    cur.execute("SELECT id, emoji, username, paused FROM bots")
-    rows = cur.fetchall()
+    cur.execute("SELECT id, emoji, username FROM bots"); rows = cur.fetchall()
     if not rows:
         await c.message.answer("Hozircha bot yo'q!")
     else:
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"{emoji_name(e)} @{u or id}{' ⏸' if p else ''}", callback_data="none"),
-             InlineKeyboardButton(text="✏️", callback_data=f"edit_emoji_{id}"),
-             InlineKeyboardButton(text="▶️" if p else "⏸", callback_data=f"pause_bot_{id}"),
-             InlineKeyboardButton(text="🗑", callback_data=f"del_bot_{id}")]
-            for id, e, u, p in rows])
+            [InlineKeyboardButton(text=f"{emoji_name(e)} @{u or id}", callback_data="none"),
+             InlineKeyboardButton(text="✏️ Emoji", callback_data=f"edit_emoji_{id}"),
+             InlineKeyboardButton(text="🗑 O'chirish", callback_data=f"del_bot_{id}", style="danger")]
+            for id, e, u in rows])
         await c.message.answer("🤖 Botlarim:", reply_markup=kb)
     await c.answer()
 
@@ -323,12 +128,14 @@ async def edit_emoji_start(c: types.CallbackQuery, state: FSMContext):
     await state.set_state(EditEmoji.wait_emoji)
     await c.message.answer("✏️ Yangi reaksiyani tanla:", reply_markup=emoji_kb()); await c.answer()
 
-@dp.callback_query(lambda c: c.data.startswith("pause_bot_"))
-async def pause_bot(c: types.CallbackQuery):
+@dp.callback_query(StateFilter(EditEmoji.wait_emoji))
+async def edit_emoji_save(c: types.CallbackQuery, state: FSMContext):
     if c.from_user.id != ADMIN_ID: return
-    bot_id = int(c.data.replace("pause_bot_", ""))
-    cur.execute("UPDATE bots SET paused=1-paused WHERE id=?", (bot_id,)); db.commit()
-    await c.answer("⏸ Holati o'zgardi!", show_alert=True)
+    emoji = c.data.replace("emoji_", "")
+    data = await state.get_data(); await state.clear()
+    cur.execute("UPDATE bots SET emoji=? WHERE id=?", (emoji, data['bot_id'])); db.commit()
+    await c.message.answer(f"✅ Reaksiya: {emoji_name(emoji)}\nDarhol ishlaydi!", reply_markup=admin_kb())
+    await c.answer()
 
 @dp.callback_query(lambda c: c.data.startswith("del_bot_"))
 async def del_bot(c: types.CallbackQuery):
@@ -346,7 +153,7 @@ async def majburiy_panel(c: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="➕ Majburiy Kanal Qo'shish", callback_data="maj_add", style="success")],
         [InlineKeyboardButton(text="📋 Ro'yxat", callback_data="maj_list")],
-        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="admin_panel")]])
+        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")]])
     await c.message.answer("📢 Majburiy Obuna Paneli:\n⚠️ Glavniy bot kanalda admin bo'lishi kerak!", reply_markup=kb)
     await c.answer()
 
@@ -368,7 +175,7 @@ async def maj_add_save(m: types.Message, state: FSMContext):
         me = await bot.get_me()
         member = await bot.get_chat_member(chat_id=ch, user_id=me.id)
         if member.status not in ("administrator", "creator"):
-            await m.answer(f"❌ Glavniy bot {ch} da admin emas! Avval admin qil, keyin qo'sh."); return
+            await m.answer(f"❌ Glavniy bot {ch} da admin emas! Avval admin qil."); return
     except:
         await m.answer(f"❌ {ch} topilmadi yoki glavniy bot admin emas!"); return
     cur.execute("INSERT INTO majburiy(channel) VALUES(?)", (ch,)); db.commit()
@@ -399,7 +206,7 @@ async def block_panel(c: types.CallbackQuery):
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🚫 Kanal Bloklash", callback_data="block_add", style="danger")],
         [InlineKeyboardButton(text="📋 Bloklanganlar", callback_data="block_list")],
-        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="admin_panel")]])
+        [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="back")]])
     await c.message.answer("🚫 Bloklangan kanalda reaksiya bosilmaydi:", reply_markup=kb); await c.answer()
 
 @dp.callback_query(lambda c: c.data == "block_add")
@@ -433,79 +240,68 @@ async def unblock(c: types.CallbackQuery):
     cur.execute("DELETE FROM blocked WHERE rowid=?", (int(c.data.replace("unblock_", "")),)); db.commit()
     await c.message.answer("✅ Blokdan chiqarildi!"); await c.answer()
 
-@dp.callback_query(lambda c: c.data == "broadcast")
-async def broadcast_start(c: types.CallbackQuery, state: FSMContext):
-    if c.from_user.id != ADMIN_ID: return
-    await state.set_state(AdminFlow.broadcast)
-    await c.message.answer("📣 Hammaga yuboriladigan xabarni yoz:"); await c.answer()
-
-@dp.message(StateFilter(AdminFlow.broadcast))
-async def broadcast_send(m: types.Message, state: FSMContext):
-    if m.from_user.id != ADMIN_ID: return
-    await state.clear()
-    cur.execute("SELECT user_id FROM users"); ids = [r[0] for r in cur.fetchall()]
-    sent = failed = 0
-    for uid in ids:
-        try: await bot.send_message(uid, m.text); sent += 1; await asyncio.sleep(0.05)
-        except: failed += 1
-    await m.answer(f"✅ Yuborildi: {sent} ❌ Bormadi: {failed}")
-
-@dp.callback_query(lambda c: c.data == "set_video")
-async def set_video_start(c: types.CallbackQuery, state: FSMContext):
-    if c.from_user.id != ADMIN_ID: return
-    await state.set_state(AdminFlow.wait_video)
-    await c.message.answer("🎬 Qo'llanma videosini yubor:"); await c.answer()
-
-@dp.message(StateFilter(AdminFlow.wait_video), F.video)
-async def set_video_save(m: types.Message, state: FSMContext):
-    if m.from_user.id != ADMIN_ID: return
-    await state.clear()
-    set_setting("guide_video", m.video.file_id)
-    await m.answer("✅ Video qo'llanma saqlandi!")
-
 @dp.callback_query(lambda c: c.data == "statistika")
 async def statistika(c: types.CallbackQuery):
     if c.from_user.id != ADMIN_ID: return
     cur.execute("SELECT COUNT(*) FROM bots"); bots = cur.fetchone()[0]
     cur.execute("SELECT COUNT(*) FROM majburiy"); maj = cur.fetchone()[0]
     cur.execute("SELECT COUNT(*) FROM blocked"); blocked = cur.fetchone()[0]
-    cur.execute("SELECT COUNT(*) FROM users"); users = cur.fetchone()[0]
-    cur.execute("SELECT COUNT(*) FROM user_channels"); chans = cur.fetchone()[0]
+    cur.execute("SELECT COUNT(*) FROM bot_users"); users = cur.fetchone()[0]
     cur.execute("SELECT value FROM stats WHERE key='reactions'")
     row = cur.fetchone(); reactions = row[0] if row else 0
     await c.message.answer("📊 Statistika:\n\n"
-        f"🤖 Reaksiya botlar: {bots} ta\n👤 Userlar: {users} ta\n📢 Ulangan kanallar: {chans} ta\n"
-        f"📢 Majburiy kanallar: {maj} ta\n🚫 Bloklangan: {blocked} ta\n❤️ Reaksiyalar: {reactions} ta")
+        f"🤖 Reaksiya botlar: {bots} ta\n📢 Majburiy kanallar: {maj} ta\n🚫 Bloklangan: {blocked} ta\n"
+        f"👤 /start bosganlar: {users} ta\n❤️ Reaksiyalar: {reactions} ta")
     await c.answer()
 
-# ---------- AI REAKSIYA ----------
+# Majburiyni GLAVNIY bot tekshiradi
+async def check_majburiy(user_id):
+    cur.execute("SELECT channel FROM majburiy")
+    not_sub = []
+    for (ch,) in cur.fetchall():
+        try:
+            member = await bot.get_chat_member(chat_id=ch, user_id=user_id)
+            if member.status in ("left", "kicked"): not_sub.append(ch)
+        except: not_sub.append(ch)
+    return not_sub
+
+def majburiy_kb(channels):
+    rows = [[InlineKeyboardButton(text=f"📢 {ch}", url=f"https://t.me/{ch.replace('@','')}", style="primary")] for ch in channels]
+    rows.append([InlineKeyboardButton(text="✅ Tekshirish", callback_data="check_sub", style="success")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def react_kb(username):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📖 Yo'riqnoma", callback_data="yoriqnoma", style="primary")],
+        [InlineKeyboardButton(text="➕ Kanalga admin qilish", style="success",
+            url=f"https://t.me/{username}?startchannel=true&admin=post_messages+edit_messages+delete_messages")]])
+
+# ---------- 🤖 AI REAKSIYA ----------
 async def ai_emoji(text):
-    text = (text or "").lower()
+    text = (text or "").strip()
     if GEMINI_API_KEY and text:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={GEMINI_API_KEY}"
-            payload = {"contents": [{"parts": [{"text": f"Postga mos bitta reaksiya emoji tanla, faqat emojini yoz: {text[:500]}"}]}]}
+            payload = {"contents": [{"parts": [{"text":
+                "Quyidagi postga mos bitta reaksiya emoji tanla. Faqat emojining o'zini yoz, boshqa hech narsa yozma.\n"
+                f"Tanlash mumkin: {' '.join(RANDOM_EMOJIS)}\nPost: {text[:500]}"}]}]}
             async with aiohttp.ClientSession() as s:
                 async with s.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=15)) as r:
                     data = await r.json()
             answer = data["candidates"][0]["content"]["parts"][0]["text"]
             for e in RANDOM_EMOJIS:
                 if e in answer: return e
-        except: pass
-    rules = [(["kulgi","hazil","😂"],"😂"), (["yutuq","g'alaba","chempion"],"🏆"),
+        except Exception as ex:
+            print(f"AI xato: {ex}")
+    # Kalit bo'lmasa yoki post bo'sh bo'lsa, so'ziga qarab
+    t = text.lower()
+    rules = [(["kulgi","hazil"],"😂"), (["yutuq","g'alaba","chempion"],"🏆"),
              (["tabrik","tug'ilgan"],"🎉"), (["sevgi","yurak"],"❤️"),
              (["olov","zo'r","kuchli"],"🔥"), (["xafa","yig'i"],"😢"),
              (["rahmat","iltimos"],"🙏"), (["hayrat","voy"],"😮")]
     for words, e in rules:
-        if any(w in text for w in words): return e
+        if any(w in t for w in words): return e
     return random.choice(RANDOM_EMOJIS)
-
-# ---------- BOLA BOTLAR ----------
-def react_kb(username):
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📖 Yo'riqnoma", callback_data="yoriqnoma", style="primary")],
-        [InlineKeyboardButton(text="➕ Kanalga admin qilish", style="success",
-            url=f"https://t.me/{username}?startchannel=true&admin=post_messages+edit_messages+delete_messages")]])
 
 async def run_reaction_bot(token):
     try:
@@ -517,9 +313,7 @@ async def run_reaction_bot(token):
             cur.execute("INSERT OR IGNORE INTO bot_users(user_id, token) VALUES(?,?)", (msg.from_user.id, token)); db.commit()
             not_sub = await check_majburiy(msg.from_user.id)
             if not_sub:
-                rows = [[InlineKeyboardButton(text=f"📢 {ch}", url=f"https://t.me/{ch.replace('@','')}", style="primary")] for ch in not_sub]
-                rows.append([InlineKeyboardButton(text="✅ Tekshirish", callback_data="check_sub", style="success")])
-                await msg.answer("❌ Avval kanallarga obuna bo'l:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+                await msg.answer("❌ Avval kanallarga obuna bo'l:", reply_markup=majburiy_kb(not_sub))
             else:
                 await msg.answer(f"✅ Salom! Men {emoji_name(current_emoji(token))} reaksiya botman", reply_markup=react_kb(me.username))
 
@@ -537,14 +331,13 @@ async def run_reaction_bot(token):
                 f"4. Post chiqarsang, men {emoji_name(current_emoji(token))} bosaman ✅", reply_markup=react_kb(me.username))
             await c.answer()
 
-        async def do_react(msg):
-            cur.execute("SELECT paused FROM bots WHERE token=?", (token,)); r = cur.fetchone()
-            if r and r[0]: return
+        @d.channel_post()
+        async def react(msg: types.Message):
             username = f"@{msg.chat.username}".lower() if msg.chat.username else ""
             cur.execute("SELECT channel FROM blocked WHERE channel=? OR channel=?", (username, str(msg.chat.id)))
-            if cur.fetchone(): return
-            cur.execute("SELECT emoji FROM user_channels WHERE chat=?", (username,)); row = cur.fetchone()
-            mode = row[0] if row else current_emoji(token)
+            if cur.fetchone():
+                print(f"🚫 Bloklangan kanal: {msg.chat.title}"); return
+            mode = current_emoji(token)
             if mode == "AI":
                 tries = [await ai_emoji(msg.text or msg.caption or "")]
             elif mode == "RANDOM":
@@ -559,15 +352,6 @@ async def run_reaction_bot(token):
                     db.commit(); print(f"{e} bosildi -> {msg.chat.title}"); break
                 except Exception as ex:
                     print(f"Reaksiya xato: {ex}")
-
-        @d.channel_post()
-        async def react_channel(msg: types.Message):
-            await do_react(msg)
-
-        @d.message(F.chat.type.in_({"group", "supergroup"}))
-        async def react_group(msg: types.Message):
-            if msg.from_user and not msg.from_user.is_bot:
-                await do_react(msg)
 
         await d.start_polling(b)
     except Exception as e:
