@@ -1,4 +1,4 @@
-import os, asyncio, sqlite3
+import os, asyncio, sqlite3, random
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
@@ -30,8 +30,26 @@ ALL_EMOJIS = [
 "🎉","🙈","🙉","🙊","🐶","👀","💔","💙","👻"
 ]
 
+# Aralashda faqat Telegram reaksiya qilib qabul qiladiganlar
+RANDOM_EMOJIS = [
+"👏","🤔","😍","🥰","🙏","🕊️","😴","🤡","❤️‍🔥","💯","⚡","🏆",
+"❤️‍🩹","🍓","😎","🫠","🥳","❤️","🔥","👍","👎","😂","🤣","😮",
+"😢","😡","🎉","🙈","🙉","🙊","👀","💔","👻"
+]
+
+def emoji_name(e):
+    return "🎲 Aralash" if e == "RANDOM" else e
+
+def current_emoji(token):
+    cur.execute("SELECT emoji FROM bots WHERE token=?", (token,))
+    row = cur.fetchone()
+    return row[0] if row else "❤️"
+
 class AddBot(StatesGroup):
     wait_token = State()
+    wait_emoji = State()
+
+class EditEmoji(StatesGroup):
     wait_emoji = State()
 
 class AddMajburiy(StatesGroup):
@@ -50,7 +68,7 @@ def admin_kb():
     ])
 
 def emoji_kb():
-    rows = []
+    rows = [[InlineKeyboardButton(text="🎲 Aralash (har postga random)", callback_data="emoji_RANDOM")]]
     for i in range(0, len(ALL_EMOJIS), 5):
         rows.append([InlineKeyboardButton(text=e, callback_data=f"emoji_{e}") for e in ALL_EMOJIS[i:i+5]])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -101,9 +119,9 @@ async def get_emoji(c: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     cur.execute("INSERT INTO bots(token, emoji, channel) VALUES(?,?,?)", (data['token'], emoji, "ALL"))
     db.commit()
-    await c.message.answer(f"✅ Tayyor!\n\n🤖 Bot: @{data['bot_name']}\n{emoji} Reaksiya\n📢 Kanal: HAMMA KANALDA!", reply_markup=admin_kb())
+    await c.message.answer(f"✅ Tayyor!\n\n🤖 Bot: @{data['bot_name']}\n{emoji_name(emoji)} Reaksiya\n📢 Kanal: HAMMA KANALDA!", reply_markup=admin_kb())
     await state.clear()
-    BOT_TASKS[data['token']] = asyncio.create_task(run_reaction_bot(data['token'], emoji))
+    BOT_TASKS[data['token']] = asyncio.create_task(run_reaction_bot(data['token']))
     await c.answer()
 
 @dp.callback_query(lambda c: c.data == "my_bots")
@@ -115,11 +133,32 @@ async def my_bots(c: types.CallbackQuery):
         await c.message.answer("Hozircha bot yo'q!")
     else:
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"{emoji} Bot #{id}", callback_data="none"),
+            [InlineKeyboardButton(text=f"{emoji_name(emoji)} Bot #{id}", callback_data="none"),
+             InlineKeyboardButton(text="✏️ Emoji", callback_data=f"edit_emoji_{id}"),
              InlineKeyboardButton(text="🗑 O'chirish", callback_data=f"del_bot_{id}")]
             for id, emoji in rows
         ])
         await c.message.answer("🤖 Botlarim:", reply_markup=kb)
+    await c.answer()
+
+@dp.callback_query(lambda c: c.data.startswith("edit_emoji_"))
+async def edit_emoji_start(c: types.CallbackQuery, state: FSMContext):
+    if c.from_user.id != ADMIN_ID: return
+    bot_id = int(c.data.replace("edit_emoji_", ""))
+    await state.update_data(bot_id=bot_id)
+    await state.set_state(EditEmoji.wait_emoji)
+    await c.message.answer(f"✏️ Bot #{bot_id} uchun yangi reaksiyani tanla:", reply_markup=emoji_kb())
+    await c.answer()
+
+@dp.callback_query(StateFilter(EditEmoji.wait_emoji))
+async def edit_emoji_save(c: types.CallbackQuery, state: FSMContext):
+    if c.from_user.id != ADMIN_ID: return
+    emoji = c.data.replace("emoji_", "")
+    data = await state.get_data()
+    cur.execute("UPDATE bots SET emoji=? WHERE id=?", (emoji, data['bot_id']))
+    db.commit()
+    await state.clear()
+    await c.message.answer(f"✅ Bot #{data['bot_id']} reaksiyasi: {emoji_name(emoji)}\nDarhol ishlaydi!", reply_markup=admin_kb())
     await c.answer()
 
 @dp.callback_query(lambda c: c.data.startswith("del_bot_"))
@@ -253,13 +292,14 @@ async def statistika(c: types.CallbackQuery):
     )
     await c.answer()
 
-async def check_majburiy(b, user_id):
+# Majburiyni GLAVNIY bot tekshiradi, bolalar emas!
+async def check_majburiy(user_id):
     cur.execute("SELECT channel FROM majburiy")
     channels = [r[0] for r in cur.fetchall()]
     not_sub = []
     for ch in channels:
         try:
-            member = await b.get_chat_member(chat_id=ch, user_id=user_id)
+            member = await bot.get_chat_member(chat_id=ch, user_id=user_id)
             if member.status in ("left", "kicked"):
                 not_sub.append(ch)
         except:
@@ -277,7 +317,7 @@ def react_kb(username):
         [InlineKeyboardButton(text="➕ Kanalga admin qilish", url=f"https://t.me/{username}?startchannel=true&admin=post_messages+edit_messages+delete_messages")]
     ])
 
-async def run_reaction_bot(token, emoji):
+async def run_reaction_bot(token):
     try:
         b = Bot(token=token)
         d = Dispatcher()
@@ -287,19 +327,19 @@ async def run_reaction_bot(token, emoji):
         async def react_start(msg: types.Message):
             cur.execute("INSERT OR IGNORE INTO bot_users(user_id, token) VALUES(?,?)", (msg.from_user.id, token))
             db.commit()
-            not_sub = await check_majburiy(b, msg.from_user.id)
+            not_sub = await check_majburiy(msg.from_user.id)
             if not_sub:
                 await msg.answer("❌ Avval kanallarga obuna bo'l:", reply_markup=majburiy_kb(not_sub))
             else:
-                await msg.answer(f"✅ Salom! Men {emoji} reaksiya botman", reply_markup=react_kb(me.username))
+                await msg.answer(f"✅ Salom! Men {emoji_name(current_emoji(token))} reaksiya botman", reply_markup=react_kb(me.username))
 
         @d.callback_query(lambda c: c.data == "check_sub")
         async def check_sub(c: types.CallbackQuery):
-            not_sub = await check_majburiy(b, c.from_user.id)
+            not_sub = await check_majburiy(c.from_user.id)
             if not_sub:
                 await c.answer("❌ Hali obuna bo'lmading!", show_alert=True)
             else:
-                await c.message.answer(f"✅ Tayyor! Men {emoji} reaksiya botman", reply_markup=react_kb(me.username))
+                await c.message.answer(f"✅ Tayyor! Men {emoji_name(current_emoji(token))} reaksiya botman", reply_markup=react_kb(me.username))
             await c.answer()
 
         @d.callback_query(lambda c: c.data == "yoriqnoma")
@@ -309,7 +349,7 @@ async def run_reaction_bot(token, emoji):
                 "1. Pastdagi tugmani bos\n"
                 "2. Kanalni tanla\n"
                 "3. Admin qilib tasdiqla\n"
-                f"4. Post chiqarsang, men {emoji} bosaman ✅",
+                f"4. Post chiqarsang, men {emoji_name(current_emoji(token))} bosaman ✅",
                 reply_markup=react_kb(me.username)
             )
             await c.answer()
@@ -321,13 +361,18 @@ async def run_reaction_bot(token, emoji):
             if cur.fetchone():
                 print(f"🚫 Bloklangan kanal: {msg.chat.title}")
                 return
-            try:
-                await b.set_message_reaction(chat_id=msg.chat.id, message_id=msg.message_id, reaction=[types.ReactionTypeEmoji(emoji=emoji)])
-                cur.execute("INSERT INTO stats(key, value) VALUES('reactions',1) ON CONFLICT(key) DO UPDATE SET value=value+1")
-                db.commit()
-                print(f"{emoji} bosildi -> {msg.chat.title}")
-            except Exception as e:
-                print(f"Reaksiya xato: {e}")
+            emoji = current_emoji(token)
+            # Aralash bo'lsa random, kanal qabul qilmasa boshqasini sinaydi
+            tries = random.sample(RANDOM_EMOJIS, 3) if emoji == "RANDOM" else [emoji]
+            for e in tries:
+                try:
+                    await b.set_message_reaction(chat_id=msg.chat.id, message_id=msg.message_id, reaction=[types.ReactionTypeEmoji(emoji=e)])
+                    cur.execute("INSERT INTO stats(key, value) VALUES('reactions',1) ON CONFLICT(key) DO UPDATE SET value=value+1")
+                    db.commit()
+                    print(f"{e} bosildi -> {msg.chat.title}")
+                    break
+                except Exception as ex:
+                    print(f"Reaksiya xato: {ex}")
 
         await d.start_polling(b)
     except Exception as e:
@@ -347,9 +392,9 @@ async def keep_alive():
 
 async def main():
     await keep_alive()
-    cur.execute("SELECT token, emoji FROM bots")
-    for token, emoji in cur.fetchall():
-        BOT_TASKS[token] = asyncio.create_task(run_reaction_bot(token, emoji))
+    cur.execute("SELECT token FROM bots")
+    for (token,) in cur.fetchall():
+        BOT_TASKS[token] = asyncio.create_task(run_reaction_bot(token))
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
